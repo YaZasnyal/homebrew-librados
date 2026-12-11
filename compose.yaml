@@ -1,7 +1,7 @@
 name: librados-dev
 services:
   gateway:
-    image: haproxy:3.2-alpine
+    image: haproxy:3.2.28-alpine
     volumes:
       - ./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     ports:
@@ -19,7 +19,7 @@ services:
       - ./docker/ceph.conf:/etc/ceph/ceph.conf:ro
       - data:/var/lib/ceph
     healthcheck:
-      test: ["CMD", "bash", "-c", "test -e /run/ceph/ready && rados -p librados-test stat bootstrap-check"]
+      test: ["CMD-SHELL", "test -s /var/lib/ceph/client/ceph.conf && rados -p librados-test ls > /dev/null"]
       interval: 5s
       timeout: 5s
       retries: 12

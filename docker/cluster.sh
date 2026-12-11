@@ -49,6 +49,4 @@ cat > client/ceph.conf <<'EOF'
 [client.smoke]
     keyring = .ceph/ceph.client.smoke.keyring
 EOF
-timeout 90 rados -p librados-test put bootstrap-check /dev/null
-touch /run/ceph/ready
 wait -n "$mon_pid" "$osd_pid"

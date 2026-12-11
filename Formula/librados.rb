@@ -29,7 +29,8 @@ class Librados < Formula
     sha256 "714198f8441f56eeaec0f287c2a846ee2f07c646e9d8e40cf2bb8b2e759d2830"
   end
 
-  resource "pyyaml" do
+  # The options generator uses the pure-Python loader from the source distribution.
+  resource "pyyaml" do # rubocop:disable FormulaAudit/ResourceRequiresDependencies
     url "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz"
     sha256 "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"
   end
@@ -50,8 +51,8 @@ class Librados < Formula
     system "cmake", "-S", ".", "-B", "build", "-G", "Ninja", *std_cmake_args,
                     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DWITH_LIBRADOS_ONLY=ON",
                     "-DWITH_SYSTEM_BOOST=ON", "-DWITH_SYSTEM_ZSTD=ON", "-DENABLE_GIT_VERSION=OFF",
-                    "-DPython3_EXECUTABLE=#{Formula["python@3.14"].opt_bin}/python3.14", "-DWITH_PYTHON3=3.14",
-                    "-DOPENSSL_ROOT_DIR=#{Formula["openssl@3"].opt_prefix}",
+                    "-DPython3_EXECUTABLE=#{formula_opt_bin("python@3.14")}/python3.14", "-DWITH_PYTHON3=3.14",
+                    "-DOPENSSL_ROOT_DIR=#{formula_opt_prefix("openssl@3")}",
                     "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", "-DCMAKE_INSTALL_RPATH=@loader_path/ceph",
                     "-DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON", "-DCMAKE_INSTALL_NAME_DIR=#{opt_lib}",
                     *disabled.map { |feature| "-DWITH_#{feature}=OFF" }
@@ -62,7 +63,8 @@ class Librados < Formula
     headers = %w[librados.h rados_types.h rados_types.hpp librados_fwd.hpp librados.hpp objclass.h
                  cls_flags.hpp cls_traits.hpp]
     (include/"rados").install headers.map { |header| "src/include/rados/#{header}" }
-    (include/"rados").install %w[buffer.h buffer_fwd.h inline_memory.h page.h crc32c.h].map { |header| "src/include/#{header}" }
+    buffer_headers = %w[buffer.h buffer_fwd.h inline_memory.h page.h crc32c.h]
+    (include/"rados").install buffer_headers.map { |header| "src/include/#{header}" }
 
     (lib/"pkgconfig/librados.pc").write <<~EOS
       prefix=#{opt_prefix}
