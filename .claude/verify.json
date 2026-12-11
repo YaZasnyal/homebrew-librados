@@ -1,0 +1,5 @@
+{
+  "checks": [
+    {"run": "./scripts/check.sh", "reads": ["Formula/*.rb", "compose.yaml", "scripts/*.sh", "docker/cluster.sh"]}
+  ]
+}

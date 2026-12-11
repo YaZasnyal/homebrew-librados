@@ -1,0 +1,29 @@
+name: librados-dev
+services:
+  gateway:
+    image: haproxy:3.2-alpine
+    volumes:
+      - ./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:3300:13300"
+      - "127.0.0.1:6800:16800"
+
+  ceph:
+    image: quay.io/ceph/ceph:v20.2.5
+    network_mode: service:gateway
+    user: ceph
+    init: true
+    entrypoint: ["/bin/bash", "/bootstrap/cluster.sh"]
+    volumes:
+      - ./docker/cluster.sh:/bootstrap/cluster.sh:ro
+      - ./docker/ceph.conf:/etc/ceph/ceph.conf:ro
+      - data:/var/lib/ceph
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test -e /run/ceph/ready && rados -p librados-test stat bootstrap-check"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+volumes:
+  data:
