@@ -10,7 +10,15 @@ This slim build excludes the optional compressor, crypto accelerator and erasure
 
 Requirements: Apple Silicon, current Xcode Command Line Tools (`xcode-select --install`), and [Homebrew](https://brew.sh/). The source build takes time and disk space; there are no prebuilt bottles in this tap.
 
-From the root of a **committed** local checkout:
+Install directly from GitHub (no manual clone required):
+
+```sh
+brew tap yazasnyal/librados https://github.com/YaZasnyal/homebrew-librados.git
+brew install --build-from-source yazasnyal/librados/librados
+brew test yazasnyal/librados/librados
+```
+
+For formula development, you can also tap a **committed** local checkout:
 
 ```sh
 brew tap local/librados "file://$(pwd -P)"
@@ -19,14 +27,6 @@ brew test local/librados/librados
 ```
 
 Homebrew clones the tap, so commit formula changes and run `brew update` before reinstalling.
-
-When sharing a published GitHub repository, replace `OWNER` with its actual owner:
-
-```sh
-brew tap OWNER/librados
-brew install --build-from-source OWNER/librados/librados
-brew test OWNER/librados/librados
-```
 
 The expected client artifacts are under `$(brew --prefix librados)`:
 
@@ -56,9 +56,11 @@ See the [C API reference](https://docs.ceph.com/en/latest/rados/api/librados/) a
 
 ## Run a local integration test
 
-Start a disposable one-node Ceph cluster (localhost ports 3300 and 6800 must be free) with a running [Docker Desktop](https://www.docker.com/products/docker-desktop/) or another compatible Docker engine. Run these commands from the checkout root:
+Start a disposable one-node Ceph cluster (localhost ports 3300 and 6800 must be free) with a running [Docker Desktop](https://www.docker.com/products/docker-desktop/) or another compatible Docker engine. Clone the repository if you have not already done so, then start the cluster:
 
 ```sh
+git clone https://github.com/YaZasnyal/homebrew-librados.git
+cd homebrew-librados
 docker compose up -d --wait
 mkdir -p .ceph
 docker compose cp ceph:/var/lib/ceph/client/. .ceph
