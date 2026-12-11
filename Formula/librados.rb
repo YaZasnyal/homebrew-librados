@@ -56,6 +56,8 @@ class Librados < Formula
                     "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", "-DCMAKE_INSTALL_RPATH=@loader_path/ceph",
                     "-DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON", "-DCMAKE_INSTALL_NAME_DIR=#{opt_lib}",
                     *disabled.map { |feature| "-DWITH_#{feature}=OFF" }
+    # Several client object targets include these generated headers without declaring the dependency.
+    system "cmake", "--build", "build", "--target", "legacy-option-headers"
     system "cmake", "--build", "build", "--target", "librados"
 
     lib.install Dir["build/lib/librados*.dylib"]
