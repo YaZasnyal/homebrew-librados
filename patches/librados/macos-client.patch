@@ -1,0 +1,526 @@
+Backport client-side Apple Silicon fixes to the official Ceph 21.2.0 release.
+The original changes were contributed to ceph/ceph. Only the hunks used
+by this client build are included; SplitOp uses the release's osds vector.
+
+C++ headers and integer widths: https://github.com/ceph/ceph/pull/71883
+                                https://github.com/ceph/ceph/pull/71884
+CMake probes and Darwin APIs:   https://github.com/ceph/ceph/pull/71887
+                                https://github.com/ceph/ceph/pull/71888
+ARM capability detection:       https://github.com/ceph/ceph/pull/71889
+RADOS address wire encoding:    https://github.com/ceph/ceph/pull/71445
+                                https://github.com/ceph/ceph/pull/72446
+
+diff --git a/cmake/modules/CephChecks.cmake b/cmake/modules/CephChecks.cmake
+index 4da4dfa..94a6345 100644
+--- a/cmake/modules/CephChecks.cmake
++++ b/cmake/modules/CephChecks.cmake
+@@ -78,6 +78,8 @@ include(CheckSymbolExists)
+ cmake_push_check_state(RESET)
+ set(CMAKE_REQUIRED_LIBRARIES rt)
+ check_symbol_exists(_POSIX_TIMERS "unistd.h;time.h" HAVE_POSIX_TIMERS)
++# FreeBSD has timer_create in librt
++check_symbol_exists(timer_create "time.h" HAVE_TIMER_CREATE)
+ cmake_pop_check_state()
+ if(HAVE_POSIX_TIMERS)
+   find_library(RT_LIBRARY NAMES rt)
+@@ -86,7 +88,14 @@ check_symbol_exists(res_nquery "resolv.h" HAVE_RES_NQUERY)
+ check_symbol_exists(F_SETPIPE_SZ "linux/fcntl.h" CEPH_HAVE_SETPIPE_SZ)
+ check_symbol_exists(__func__ "" HAVE_FUNC)
+ check_symbol_exists(__PRETTY_FUNCTION__ "" HAVE_PRETTY_FUNC)
+-check_symbol_exists(getentropy "unistd.h" HAVE_GETENTROPY)
++CHECK_INCLUDE_FILES("sys/random.h" HAVE_SYS_RANDOM_H)
++check_symbol_exists(getentropy "unistd.h" HAVE_GETENTROPY_UNISTD)
++if(HAVE_SYS_RANDOM_H)
++  check_symbol_exists(getentropy "sys/random.h" HAVE_GETENTROPY_SYS_RANDOM)
++endif()
++if(HAVE_GETENTROPY_UNISTD OR HAVE_GETENTROPY_SYS_RANDOM)
++  set(HAVE_GETENTROPY ON)
++endif()
+ 
+ include(CheckCXXSourceCompiles)
+ check_cxx_source_compiles("
+diff --git a/cmake/modules/SIMDExt.cmake b/cmake/modules/SIMDExt.cmake
+index dfa7ffb..73174dc 100644
+--- a/cmake/modules/SIMDExt.cmake
++++ b/cmake/modules/SIMDExt.cmake
+@@ -25,7 +25,7 @@
+ # SIMD_COMPILE_FLAGS
+ #
+ 
+-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|AARCH64")
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|AARCH64|arm64|ARM64")
+   set(HAVE_ARM 1) 
+   include(CheckCCompilerFlag)
+ 
+diff --git a/src/arch/arm.c b/src/arch/arm.c
+index 02f0107..fd930b3 100644
+--- a/src/arch/arm.c
++++ b/src/arch/arm.c
+@@ -18,6 +18,26 @@ int ceph_arch_aarch64_pmull = 0;
+ #include <asm/hwcap.h>
+ #endif // __arm__
+ 
++#elif __APPLE__
++
++#include <sys/sysctl.h>
++
++/*
++ * Darwin has no getauxval(3); the kernel advertises the optional CPU
++ * features as sysctl(3) nodes instead.  A node that is not registered
++ * means the running kernel does not know the feature, so treat the
++ * lookup failure as "not available".
++ */
++static int ceph_arch_darwin_feature(const char *name)
++{
++	int val = 0;
++	size_t len = sizeof(val);
++
++	if (sysctlbyname(name, &val, &len, NULL, 0) != 0)
++		return 0;
++	return val != 0;
++}
++
+ #endif // __linux__
+ 
+ int ceph_arch_arm_probe(void)
+@@ -31,6 +51,16 @@ int ceph_arch_arm_probe(void)
+ 	ceph_arch_aarch64_crc32 = (hwcap & HWCAP_CRC32) == HWCAP_CRC32;
+ 	ceph_arch_aarch64_pmull = (hwcap & HWCAP_PMULL) == HWCAP_PMULL;
+ #endif
++#elif __APPLE__
++#if __arm__ || __aarch64__
++	ceph_arch_neon = ceph_arch_darwin_feature("hw.optional.neon");
++#endif
++#if __aarch64__
++	ceph_arch_aarch64_crc32 =
++		ceph_arch_darwin_feature("hw.optional.armv8_crc32");
++	ceph_arch_aarch64_pmull =
++		ceph_arch_darwin_feature("hw.optional.arm.FEAT_PMULL");
++#endif
+ #endif // __linux__
+ 	return 0;
+ }
+diff --git a/src/auth/Crypto.cc b/src/auth/Crypto.cc
+index 238db5f..793b326 100644
+--- a/src/auth/Crypto.cc
++++ b/src/auth/Crypto.cc
+@@ -69,6 +69,9 @@ using boost::endian::native_to_big;
+ #ifdef HAVE_GETENTROPY
+ 
+ #include <unistd.h>
++#ifdef HAVE_SYS_RANDOM_H
++#include <sys/random.h> // for getentropy() on Darwin
++#endif
+ 
+ static bool getentropy_works()
+ {
+@@ -132,6 +135,9 @@ void CryptoRandom::get_bytes(char *buf, int len)
+ }
+ 
+ #else // !HAVE_GETENTROPY && !_WIN32
++
++namespace TOPNSPC::auth {
++
+ // open /dev/urandom once on construction and reuse the fd for all reads
+ CryptoRandom::CryptoRandom()
+   : fd{open_urandom()}
+diff --git a/src/auth/cephx/CephxKeyServer.h b/src/auth/cephx/CephxKeyServer.h
+index 2368e87..0e79df5 100644
+--- a/src/auth/cephx/CephxKeyServer.h
++++ b/src/auth/cephx/CephxKeyServer.h
+@@ -24,6 +24,7 @@
+ #include <boost/intrusive_ptr.hpp>
+ 
+ #include "auth/KeyRing.h"
++#include "common/ceph_context.h" // for intrusive_ptr_release(CephContext*)
+ #include "CephxProtocol.h"
+ #include "common/ceph_mutex.h"
+ #include "include/common_fwd.h"
+diff --git a/src/common/admin_socket.cc b/src/common/admin_socket.cc
+index bfe7abd..9353411 100644
+--- a/src/common/admin_socket.cc
++++ b/src/common/admin_socket.cc
+@@ -13,15 +13,19 @@
+  *
+  */
+ 
++#include "acconfig.h" // for HAVE_TIMER_CREATE
++
+ #include "common/admin_socket.h"
+ 
+ #include <poll.h>
+ #include <signal.h>
+ #include <sys/un.h>
+ 
+-#ifndef WIN32
++#ifdef HAVE_TIMER_CREATE
+ #include <time.h>
+ #else
++// No POSIX per-process timers (Windows, Darwin): the delayed-signal
++// "raise" command is unavailable, but the hook still has to compile.
+ typedef void* timer_t;
+ #endif
+ 
+@@ -839,7 +843,7 @@ class RaiseHook: public AdminSocketHook {
+     }
+ 
+     void release() noexcept {
+-#ifndef WIN32
++#ifdef HAVE_TIMER_CREATE
+       if (timer_id) {
+         timer_delete(*timer_id);
+         timer_id = std::nullopt;
+@@ -879,7 +883,7 @@ class RaiseHook: public AdminSocketHook {
+ 
+     bool cancel()
+     {
+-#ifndef WIN32
++#ifdef HAVE_TIMER_CREATE
+       struct itimerspec zero = {};
+       struct itimerspec prev = {};
+       if (timer_settime(*timer_id, 0, &zero, &prev) < 0) {
+@@ -893,7 +897,7 @@ class RaiseHook: public AdminSocketHook {
+ 
+     static std::optional<Killer> arm(CephContext* m_cct, int signal_to_send, double delay)
+     {
+-#ifndef WIN32
++#ifdef HAVE_TIMER_CREATE
+       struct sigevent sev = {};
+       sev.sigev_notify = SIGEV_SIGNAL;
+       sev.sigev_signo = signal_to_send;
+@@ -1025,8 +1029,8 @@ public:
+ 
+     double delay = 0;
+     if (cmd_getval(cmdmap, "after", delay)) {
+-      #ifdef WIN32
+-        errss << "'--after' functionality is unsupported on Windows" << endl;
++      #ifndef HAVE_TIMER_CREATE
++        errss << "'--after' needs POSIX per-process timers, which this platform lacks" << endl;
+         return -ENOTSUP;
+       #endif
+       if (killer) {
+diff --git a/src/common/compat.cc b/src/common/compat.cc
+index 1d010a5..ea29a2b 100644
+--- a/src/common/compat.cc
++++ b/src/common/compat.cc
+@@ -14,6 +14,12 @@
+  *
+  */
+ 
++#include "acconfig.h"
++#ifdef HAVE_MEMSET_S
++// must precede the first <string.h>, which include/compat.h pulls in
++# define __STDC_WANT_LIB_EXT1__ 1
++#endif
++
+ #include "include/compat.h"
+ #include "include/sock_compat.h"
+ #include "common/safe_io.h"
+@@ -25,10 +31,6 @@
+ #include <fcntl.h>
+ #include <stdint.h>
+ #include <stdio.h>
+-#include "acconfig.h"
+-#ifdef HAVE_MEMSET_S
+-# define __STDC_WANT_LIB_EXT1__ 1
+-#endif
+ #include <string.h>
+ #include <thread>
+ #ifndef _WIN32
+diff --git a/src/common/error_code.h b/src/common/error_code.h
+index 4cb5e77..dae0831 100644
+--- a/src/common/error_code.h
++++ b/src/common/error_code.h
+@@ -27,6 +27,7 @@
+ #include <new>
+ #include <optional>
+ #include <regex>
++#include <exception>
+ #include <stdexcept>
+ #include <system_error>
+ #include <variant>
+diff --git a/src/common/numa.h b/src/common/numa.h
+index b7cf070..91a6091 100644
+--- a/src/common/numa.h
++++ b/src/common/numa.h
+@@ -3,7 +3,7 @@
+ 
+ #pragma once
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ #include "include/compat.h" // for cpu_set_t
+ #endif
+ 
+diff --git a/src/common/tcp_info.cc b/src/common/tcp_info.cc
+index 85a3487..6e630d1 100644
+--- a/src/common/tcp_info.cc
++++ b/src/common/tcp_info.cc
+@@ -19,7 +19,9 @@
+ 
+ namespace ceph {
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
++// Darwin exposes connection stats as struct tcp_connection_info via
++// TCP_CONNECTION_INFO, which shares no fields with Linux' struct tcp_info.
+ struct tcp_info {};
+ 
+ bool tcp_info(int fd, struct tcp_info& info) {
+diff --git a/src/include/cephfs/metrics/Types.h b/src/include/cephfs/metrics/Types.h
+index be5a25d..5458613 100644
+--- a/src/include/cephfs/metrics/Types.h
++++ b/src/include/cephfs/metrics/Types.h
+@@ -754,7 +754,7 @@ struct SubvolumeMetricsPayload : public ClientMetricPayloadBase {
+   void encode(bufferlist &bl) const {
+     using ceph::encode;
+     ENCODE_START(1, 1, bl);
+-    encode(subvolume_metrics.size(), bl);
++    encode(static_cast<uint64_t>(subvolume_metrics.size()), bl);
+     for(auto const& m : subvolume_metrics) {
+       m.encode(bl);
+     }
+@@ -764,7 +764,7 @@ struct SubvolumeMetricsPayload : public ClientMetricPayloadBase {
+   void decode(bufferlist::const_iterator &iter) {
+     using ceph::decode;
+     DECODE_START(1, iter) ;
+-    size_t size = 0;
++    uint64_t size = 0;
+     decode(size, iter);
+     subvolume_metrics.clear();
+     subvolume_metrics.reserve(size);
+diff --git a/src/include/compat.h b/src/include/compat.h
+index a7d10fc..cd689a5 100644
+--- a/src/include/compat.h
++++ b/src/include/compat.h
+@@ -67,6 +67,7 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize,
+ #endif /* __FreeBSD__ */
+ 
+ #if defined(__APPLE__)
++#define PROCPREFIX
+ struct cpu_set_t;
+ #endif
+ 
+diff --git a/src/include/config-h.in.cmake b/src/include/config-h.in.cmake
+index 1ae58be..c406248 100644
+--- a/src/include/config-h.in.cmake
++++ b/src/include/config-h.in.cmake
+@@ -350,6 +350,10 @@
+ 
+ /* Defined if getentropy() is available */
+ #cmakedefine HAVE_GETENTROPY
++#cmakedefine HAVE_SYS_RANDOM_H
++
++/* POSIX per-process timers: timer_create(2) and friends */
++#cmakedefine HAVE_TIMER_CREATE
+ 
+ /* Defined if libradosstriper is enabled: */
+ #cmakedefine WITH_LIBRADOSSTRIPER
+diff --git a/src/msg/async/crypto_onwire.h b/src/msg/async/crypto_onwire.h
+index dbf0fea..953e5c4 100644
+--- a/src/msg/async/crypto_onwire.h
++++ b/src/msg/async/crypto_onwire.h
+@@ -20,6 +20,8 @@
+ #include <cstdint>
+ #include <memory>
+ #include <stdexcept>
++#include <string>
++#include <string_view>
+ 
+ #include "include/buffer_fwd.h"
+ #include "include/common_fwd.h"
+diff --git a/src/msg/msg_types.cc b/src/msg/msg_types.cc
+index 5aa63a7..2f2ac89 100644
+--- a/src/msg/msg_types.cc
++++ b/src/msg/msg_types.cc
+@@ -367,29 +367,7 @@ void entity_addrvec_t::decode(ceph::buffer::list::const_iterator& bl)
+   }
+   if (marker == 1) {
+     entity_addr_t addr;
+-    DECODE_START(1, bl);
+-    decode(addr.type, bl);
+-    decode(addr.nonce, bl);
+-    __u32 elen;
+-    decode(elen, bl);
+-    if (elen) {
+-      struct sockaddr *sa = (struct sockaddr *)addr.get_sockaddr();
+-#if defined(__FreeBSD__) || defined(__APPLE__)
+-      sa->sa_len = 0;
+-#endif
+-      uint16_t ss_family;
+-      if (elen < sizeof(ss_family)) {
+-        throw ceph::buffer::malformed_input("elen smaller than family len");
+-      }
+-      decode(ss_family, bl);
+-      sa->sa_family = ss_family;
+-      elen -= sizeof(ss_family);
+-      if (elen > addr.get_sockaddr_len() - sizeof(sa->sa_family)) {
+-        throw ceph::buffer::malformed_input("elen exceeds sockaddr len");
+-      }
+-      bl.copy(elen, sa->sa_data);
+-    }
+-    DECODE_FINISH(bl);
++    addr.decode_after_marker(bl);
+     v.clear();
+     v.push_back(addr);
+     return;
+diff --git a/src/msg/msg_types.h b/src/msg/msg_types.h
+index 6741963..f75d6df 100644
+--- a/src/msg/msg_types.h
++++ b/src/msg/msg_types.h
+@@ -33,10 +33,9 @@
+ 
+ #define MAX_PORT_NUMBER 65535
+ 
+-#ifdef _WIN32
+-// ceph_sockaddr_storage matches the Linux format.
++// The wire format uses Linux's AF_INET6. Windows, FreeBSD and macOS
++// define it differently (23, 28 and 30).
+ #define AF_INET6_LINUX 10
+-#endif
+ 
+ namespace ceph {
+   class Formatter;
+@@ -173,7 +172,7 @@ static inline void encode(const sockaddr_storage& a, ceph::buffer::list& bl) {
+   auto src = (unsigned char const *)&a;
+   auto dst = (unsigned char *)&ss;
+   src += sizeof(a.ss_len);
+-  ss.ss_family = a.ss_family;
++  ss.ss_family = a.ss_family == AF_INET6 ? AF_INET6_LINUX : a.ss_family;
+   src += sizeof(a.ss_family);
+   dst += sizeof(ss.ss_family);
+   const auto copy_size = std::min((unsigned char*)(&a + 1) - src,
+@@ -207,7 +206,7 @@ static inline void decode(sockaddr_storage& a,
+   auto dst = (unsigned char *)&a;
+   a.ss_len = 0;
+   dst += sizeof(a.ss_len);
+-  a.ss_family = ss.ss_family;
++  a.ss_family = ss.ss_family == AF_INET6_LINUX ? AF_INET6 : ss.ss_family;
+   src += sizeof(ss.ss_family);
+   dst += sizeof(a.ss_family);
+   auto const copy_size = std::min((unsigned char*)(&ss + 1) - src,
+@@ -273,9 +272,11 @@ struct entity_addr_t {
+     type = o.type;
+     nonce = o.nonce;
+     memcpy(&u, &o.in_addr, sizeof(u));
+-#if !defined(__FreeBSD__)
+-    u.sa.sa_family = ntohs(u.sa.sa_family);
+-#endif
++    // sa_family is a single byte on the BSDs and macOS, where a 16-bit
++    // swap would zero it
++    if constexpr (sizeof(u.sa.sa_family) == 2) {
++      u.sa.sa_family = ntohs(u.sa.sa_family);
++    }
+   }
+ 
+   uint32_t get_type() const { return type; }
+@@ -388,9 +389,11 @@ struct entity_addr_t {
+     a.type = 0;
+     a.nonce = nonce;
+     a.in_addr = get_sockaddr_storage();
+-#if !defined(__FreeBSD__)
+-    a.in_addr.ss_family = htons(a.in_addr.ss_family);
+-#endif
++    // ss_family is a single byte on the BSDs and macOS, where a 16-bit
++    // swap would zero it
++    if constexpr (sizeof(a.in_addr.ss_family) == 2) {
++      a.in_addr.ss_family = htons(a.in_addr.ss_family);
++    }
+     return a;
+   }
+ 
+@@ -455,6 +458,8 @@ struct entity_addr_t {
+     decode(marker, bl);
+     decode(rest, bl);
+     decode(nonce, bl);
++    // set_sockaddr() only writes the bytes of this address's family
++    memset(&u, 0, sizeof(u));
+     sockaddr_storage ss;
+     decode(ss, bl);
+     set_sockaddr((sockaddr*)&ss);
+@@ -494,20 +499,14 @@ struct entity_addr_t {
+     }
+     encode(nonce, bl);
+     __u32 elen = get_sockaddr_len();
+-#if (__FreeBSD__) || defined(__APPLE__)
+-      elen -= sizeof(u.sa.sa_len);
+-#endif
+     encode(elen, bl);
+     if (elen) {
+       uint16_t ss_family = u.sa.sa_family;
+-#if defined(_WIN32)
+       if (ss_family == AF_INET6) {
+         ss_family = AF_INET6_LINUX;
+       }
+-#endif
+       encode(ss_family, bl);
+-      elen -= sizeof(u.sa.sa_family);
+-      bl.append(u.sa.sa_data, elen);
++      bl.append(u.sa.sa_data, elen - offsetof(struct sockaddr, sa_data));
+     }
+     ENCODE_FINISH(bl);
+   }
+@@ -521,9 +520,19 @@ struct entity_addr_t {
+     }
+     if (marker != 1)
+       throw ceph::buffer::malformed_input("entity_addr_t marker != 1");
++    decode_after_marker(bl);
++  }
++  /// the msgr2 encoding, once decode() or entity_addrvec_t::decode() has
++  /// read marker 1
++  void decode_after_marker(ceph::buffer::list::const_iterator& bl) {
++    using ceph::decode;
+     DECODE_START(1, bl);
+     decode(type, bl);
+     decode(nonce, bl);
++    // the encoding only carries the bytes of this address, so clear the
++    // union: an entity_addr_t that is decoded into a second time would
++    // otherwise keep bytes of the address it held before
++    memset(&u, 0, sizeof(u));
+     __u32 elen;
+     decode(elen, bl);
+     if (elen) {
+@@ -535,14 +544,12 @@ struct entity_addr_t {
+ 	throw ceph::buffer::malformed_input("elen smaller than family len");
+       }
+       decode(ss_family, bl);
+-#if defined(_WIN32)
+       if (ss_family == AF_INET6_LINUX) {
+         ss_family = AF_INET6;
+       }
+-#endif
+       u.sa.sa_family = ss_family;
+       elen -= sizeof(ss_family);
+-      if (elen > get_sockaddr_len() - sizeof(u.sa.sa_family)) {
++      if (elen > get_sockaddr_len() - offsetof(struct sockaddr, sa_data)) {
+ 	throw ceph::buffer::malformed_input("elen exceeds sockaddr len");
+       }
+       bl.copy(elen, u.sa.sa_data);
+diff --git a/src/osd/OSDMap.cc b/src/osd/OSDMap.cc
+index f602df3..3aab8ff 100644
+--- a/src/osd/OSDMap.cc
++++ b/src/osd/OSDMap.cc
+@@ -6734,8 +6734,8 @@ int OSDMap::calc_rbs_fair(CephContext *cct, OSDMap& tmp_osd_map, int64_t pool_id
+   int num_osds = pgs_by_osd.size();
+ 
+   float avg_prims_per_osd = (float)num_pgs / (float)num_osds;
+-  uint64_t max_prims_per_osd = 0;
+-  uint64_t max_acting_prims_per_osd = 0;
++  size_t max_prims_per_osd = 0;
++  size_t max_acting_prims_per_osd = 0;
+   float    max_osd_score = 0.;
+   bool     prim_on_zero_pa = false;
+   bool     acting_on_zero_pa = false;
+diff --git a/src/osdc/SplitOp.cc b/src/osdc/SplitOp.cc
+index 690153b..fb524e8 100644
+--- a/src/osdc/SplitOp.cc
++++ b/src/osdc/SplitOp.cc
+@@ -352,7 +352,7 @@ void ReplicaSplitOp::init_read(OSDOp &op, bool sparse, int ops_index) {
+   uint64_t length = op.op.extent.length;
+   uint64_t slice_count = replica_min_shard_read_size == 0 ? 1 :
+                           std::min(length / replica_min_shard_read_size,
+-                                   osds.size());
++                                   static_cast<uint64_t>(osds.size()));
+   uint64_t chunk_size = p2roundup(length / slice_count, REPLICA_MIN_SPLIT_SIZE);
+   
+   // Use reference_sub_read (set in constructor) as the starting shard

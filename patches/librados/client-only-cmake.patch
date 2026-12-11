@@ -1,0 +1,41 @@
+Select only the targets and generated configuration needed by librados.
+Preserve the private libceph-common install name for the macOS loader.
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index a93a38d..273eab5 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -760,6 +760,19 @@ option(WITH_LIBRADOSSTRIPER "build with libradosstriper support" ON)
+ 
+ add_subdirectory(include)
+ add_subdirectory(librados)
++if(WITH_LIBRADOS_ONLY)
++  set_target_properties(ceph-common PROPERTIES INSTALL_NAME_DIR "@rpath")
++  add_library(erasure_code OBJECT erasure-code/ErasureCodePlugin.cc)
++  add_library(compressor_objs OBJECT compressor/Compressor.cc)
++  target_link_libraries(compressor_objs legacy-option-headers)
++  if(CMAKE_C_BYTE_ORDER STREQUAL "LITTLE_ENDIAN")
++    set(CEPH_LITTLE_ENDIAN 1)
++  else()
++    set(CEPH_BIG_ENDIAN 1)
++  endif()
++  configure_file(include/config-h.in.cmake ${CMAKE_BINARY_DIR}/include/acconfig.h)
++  return()
++endif()
+ add_subdirectory(neorados)
+ 
+ if(WITH_LIBRADOSSTRIPER)
+diff --git a/src/cls/CMakeLists.txt b/src/cls/CMakeLists.txt
+index ad5c71c..de98efa 100644
+--- a/src/cls/CMakeLists.txt
++++ b/src/cls/CMakeLists.txt
+@@ -65,6 +65,9 @@ set(cls_lock_client_srcs
+   lock/cls_lock_types.cc
+   lock/cls_lock_ops.cc)
+ add_library(cls_lock_client STATIC ${cls_lock_client_srcs})
++if(WITH_LIBRADOS_ONLY)
++  return()
++endif()
+ 
+ 
+ # cls_otp
