@@ -26,7 +26,7 @@ brew install --build-from-source local/librados/librados
 brew test local/librados/librados
 ```
 
-Homebrew clones the tap, so commit formula changes and run `brew update` before reinstalling.
+Homebrew clones the tap, so commit formula changes and run `brew update` before reinstalling. To update an existing installation to the current release-based formula, run `brew update && brew upgrade librados`.
 
 The expected client artifacts are under `$(brew --prefix librados)`:
 
@@ -86,10 +86,12 @@ Stop the cluster with `docker compose down` (retains data). To discard the test 
 
 Run [`./scripts/check.sh`](scripts/check.sh) to validate the formula's Ruby syntax, scripts and Compose configuration. It does not require a running Docker daemon and does not compile the library. The Homebrew test checks the installed library, and the separate smoke test verifies actual object I/O against a reachable cluster.
 
-Verified on macOS 26.5.2 (arm64): Homebrew source installation (27 files, 14.2 MB), the Homebrew C and C++ tests, pkg-config discovery, Compose cluster startup, exported client credentials, and `./scripts/smoke-test.sh` using the installed Homebrew package without overrides all passed.
+Verified on macOS 26.5.2 (arm64): Homebrew source installation of Ceph 21.2.0 (about 14 MB), Homebrew C and C++ tests, pkg-config discovery, Compose cluster startup, exported client credentials, and the default `./scripts/smoke-test.sh` using the installed Homebrew package all passed.
 
 ## Upstream and compatibility
 
-The client formula uses version `22.0.0-macos.20261130` (Vampire development code), pinned to the [Ceph Apple Silicon port revision `87f400d`](https://github.com/ceph/ceph/commit/87f400d933e94364710614c0f17fa9c58300bd23). The upstream [porting PR #71232](https://github.com/ceph/ceph/pull/71232) records native builds and RADOS smoke tests on macOS 27.2. This is development code with pending upstream patches, not the standard stable Ceph source release; macOS is not covered by upstream Ceph CI. The [Clyso macOS development guide](https://docs.clyso.com/docs/kb/general/ceph-development-macos/) explains the port and its limitations.
+The client formula builds the official stable [Ceph Umbrella 21.2.0 release archive](https://download.ceph.com/tarballs/ceph-21.2.0.tar.gz), verified against a pinned SHA-256 (upstream commit `b060042deb05d33e6cc358970cfb8221240bcf3e`). No fork checkout or development snapshot is downloaded.
+
+Ceph 21.2.0 does not yet contain all the Apple Silicon portability fixes. The tap applies a local [client-side macOS backport](patches/librados/macos-client.patch) of changes from the upstream [porting PR series](https://github.com/ceph/ceph/pull/71232) and a small [client-only CMake patch](patches/librados/client-only-cmake.patch) to avoid building server components. The patch records its original upstream PRs. macOS remains a best-effort development platform without upstream Ceph CI; see the [Clyso macOS development guide](https://docs.clyso.com/docs/kb/general/ceph-development-macos/) for the port's limitations.
 
 The [Docker fixture](compose.yaml) uses stable Ceph Tentacle 20.2.5. The client and server versions are intentionally distinct; the integration test is the compatibility check for this pairing. Neither the tap nor the fixture is intended for production deployments.
